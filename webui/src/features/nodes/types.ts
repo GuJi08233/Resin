@@ -107,3 +107,19 @@ export type EgressProbeResult = {
 export type LatencyProbeResult = {
   latency_ewma_ms: number;
 };
+
+export type NodeExportFormat = "uri" | "clash_yaml" | "base64" | "singbox_json";
+
+export type NodeExport = {
+  node_hash: string;
+  parent_hash?: string;
+  warp_family?: "ipv4" | "ipv6";
+  tag: string;
+  protocol: string;
+  exportable: boolean;
+  uri?: string;
+  base64?: string;
+  clash_yaml?: string;
+  singbox_json?: string;
+  unsupported_reasons?: Record<string, string>;
+};

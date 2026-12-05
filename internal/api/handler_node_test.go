@@ -712,3 +712,80 @@ func TestHandleListNodes_SortByLatency(t *testing.T) {
 	checkOrder("asc", []float64{50, 180, 350, -1})
 	checkOrder("desc", []float64{350, 180, 50, -1})
 }
+
+func TestHandleExportNode(t *testing.T) {
+	srv, cp, _ := newControlPlaneTestServer(t)
+
+	sub := subscription.NewSubscription("11111111-1111-1111-1111-111111111111", "my-sub", "https://example.com/sub", true, false)
+	cp.SubMgr.Register(sub)
+
+	raw := `{"type":"vless","server":"edge.example.com","server_port":443,"uuid":"11111111-2222-3333-4444-555555555555","tls":{"enabled":true,"server_name":"edge.example.com"}}`
+	hash := node.HashFromRawOptions([]byte(raw))
+	addNodeForNodeListTestWithTag(t, cp, sub, raw, "203.0.113.10", "JP-01")
+
+	rec := doJSONRequest(t, srv, http.MethodGet, "/api/v1/nodes/"+hash.Hex()+"/export", nil, true)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("export status = %d, want 200, body=%s", rec.Code, rec.Body.String())
+	}
+	body := decodeJSONMap(t, rec)
+	if body["node_hash"] != hash.Hex() {
+		t.Fatalf("node_hash = %v, want %s", body["node_hash"], hash.Hex())
+	}
+	if body["tag"] != "my-sub/JP-01" {
+		t.Fatalf("tag = %v, want %q", body["tag"], "my-sub/JP-01")
+	}
+	if body["protocol"] != "vless" || body["exportable"] != true {
+		t.Fatalf("unexpected metadata: %+v", body)
+	}
+	if uri, _ := body["uri"].(string); uri == "" {
+		t.Fatalf("expected non-empty uri")
+	}
+	if b64, _ := body["base64"].(string); b64 == "" {
+		t.Fatalf("expected non-empty base64")
+	}
+	if clash, _ := body["clash_yaml"].(string); clash == "" {
+		t.Fatalf("expected non-empty clash_yaml")
+	}
+	if sb, _ := body["singbox_json"].(string); sb == "" {
+		t.Fatalf("expected non-empty singbox_json")
+	}
+
+	// Managed WARP derived node should return exportable=false with parent_hash.
+	warpSub := subscription.NewWarpSubscription(true)
+	cp.SubMgr.Register(warpSub)
+	markNodeHealthyForNodeListTest(t, cp, raw)
+
+	warpRaw := []byte(`{"type":"resin-warp","parent_hash":"` + hash.Hex() + `","family":"ipv4","slot":1,"generation":1}`)
+	warpHash := node.HashFromRawOptions(warpRaw)
+	parentEntry, _ := cp.Pool.GetEntry(hash)
+	warpEntry := node.NewNodeEntry(warpHash, warpRaw, time.Now(), 8)
+	parentCopy := hash
+	warpEntry.ParentHash = &parentCopy
+	warpEntry.WarpFamily = "ipv4"
+	warpOutbound := testutil.NewNoopOutbound()
+	warpEntry.Outbound.Store(&warpOutbound)
+	if !cp.Pool.AddDerivedNode(warpEntry, parentEntry) {
+		t.Fatalf("failed to add derived warp node")
+	}
+
+	recWarp := doJSONRequest(t, srv, http.MethodGet, "/api/v1/nodes/"+warpHash.Hex()+"/export", nil, true)
+	if recWarp.Code != http.StatusOK {
+		t.Fatalf("warp export status = %d, want 200, body=%s", recWarp.Code, recWarp.Body.String())
+	}
+	warpBody := decodeJSONMap(t, recWarp)
+	if warpBody["exportable"] != false || warpBody["parent_hash"] != hash.Hex() || warpBody["warp_family"] != "ipv4" {
+		t.Fatalf("unexpected warp export response: %+v", warpBody)
+	}
+
+	// Invalid hash -> 400.
+	recBad := doJSONRequest(t, srv, http.MethodGet, "/api/v1/nodes/not-a-hash/export", nil, true)
+	if recBad.Code != http.StatusBadRequest {
+		t.Fatalf("invalid hash status = %d, want 400", recBad.Code)
+	}
+
+	// Missing node -> 404.
+	recMissing := doJSONRequest(t, srv, http.MethodGet, "/api/v1/nodes/ffffffffffffffffffffffffffffffff/export", nil, true)
+	if recMissing.Code != http.StatusNotFound {
+		t.Fatalf("missing node status = %d, want 404", recMissing.Code)
+	}
+}

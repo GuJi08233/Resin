@@ -1,7 +1,7 @@
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { createColumnHelper } from "@tanstack/react-table";
-import { AlertTriangle, Eraser, Globe, RefreshCw, Shield, Sparkles, X, Zap } from "lucide-react";
-import { useEffect, useMemo, useRef, useState, type CSSProperties } from "react";
+import { AlertTriangle, Copy, Eraser, ExternalLink, Globe, RefreshCw, Shield, Sparkles, X, Zap } from "lucide-react";
+import { useEffect, useMemo, useRef, useState, type CSSProperties, type MouseEvent as ReactMouseEvent } from "react";
 import { useLocation } from "react-router-dom";
 import { Badge } from "../../components/ui/Badge";
 import { Button } from "../../components/ui/Button";
@@ -13,13 +13,23 @@ import { Select } from "../../components/ui/Select";
 import { ToastContainer } from "../../components/ui/Toast";
 import { useToast } from "../../hooks/useToast";
 import { useI18n } from "../../i18n";
+import { copyTextToClipboard } from "../../lib/clipboard";
 import { formatApiErrorMessage } from "../../lib/error-message";
+import { readPageSize, savePageSize } from "../../lib/page-size";
 import { formatDateTime, formatRelativeTime } from "../../lib/time";
 import { listPlatforms } from "../platforms/api";
 import type { Platform } from "../platforms/types";
 import { listSubscriptions } from "../subscriptions/api";
-import { getNode, listNodes, probeEgress, probeIPInfo, probeLatency } from "./api";
-import type { NodeIPInfo, NodeSummary } from "./types";
+import { exportNode, getNode, listNodes, probeEgress, probeIPInfo, probeLatency } from "./api";
+import {
+  exportFormatLabel,
+  getExportContent,
+  NODE_EXPORT_FORMATS,
+  readPreferredExportFormat,
+  savePreferredExportFormat,
+} from "./export-utils";
+import { NodeExportPanel } from "./NodeExportPanel";
+import type { NodeExport, NodeExportFormat, NodeIPInfo, NodeSummary } from "./types";
 import { getAllContinents, getAllRegions, getRegionName } from "./regions";
 import type {
   NodeIPInfoPresenceFilter,
@@ -33,6 +43,14 @@ import type {
 type NodeStatusFilter = "all" | "healthy" | "circuit_open" | "error" | "disabled";
 type NodeDisplayStatus = "healthy" | "circuit_open" | "pending_test" | "error" | "disabled";
 type ProbeAction = "egress" | "latency" | "ipinfo";
+type CopyMenuState = {
+  node: NodeSummary;
+  top: number;
+  left: number;
+  data?: NodeExport;
+  loading: boolean;
+  error?: string;
+};
 
 type NodeFilterDraft = {
   platform_id: string;
@@ -416,9 +434,13 @@ export function NodesPage() {
   const [sortBy, setSortBy] = useState<NodeSortBy>("tag");
   const [sortOrder, setSortOrder] = useState<SortOrder>("asc");
   const [page, setPage] = useState(0);
-  const [pageSize, setPageSize] = useState<number>(200);
+  const [pageSize, setPageSize] = useState<number>(() => readPageSize("nodes", PAGE_SIZE_OPTIONS, 200));
   const [selectedNodeHash, setSelectedNodeHash] = useState("");
   const [drawerOpen, setDrawerOpen] = useState(false);
+  const [preferredExportFormat, setPreferredExportFormat] = useState<NodeExportFormat>(() =>
+    readPreferredExportFormat()
+  );
+  const [copyMenu, setCopyMenu] = useState<CopyMenuState | null>(null);
   const [pendingEgressHashes, setPendingEgressHashes] = useState<Set<string>>(() => new Set());
   const [pendingLatencyHashes, setPendingLatencyHashes] = useState<Set<string>>(() => new Set());
   const [pendingIPInfoHashes, setPendingIPInfoHashes] = useState<Set<string>>(() => new Set());
@@ -426,6 +448,8 @@ export function NodesPage() {
   const pendingEgressHashesRef = useRef<Set<string>>(new Set());
   const pendingLatencyHashesRef = useRef<Set<string>>(new Set());
   const pendingIPInfoHashesRef = useRef<Set<string>>(new Set());
+  const copyMenuRef = useRef<HTMLDivElement | null>(null);
+  const copyMenuRequestIdRef = useRef(0);
 
   const queryClient = useQueryClient();
 
@@ -491,7 +515,7 @@ export function NodesPage() {
     return nodes.find((item) => item.node_hash === selectedNodeHash) ?? null;
   }, [nodes, selectedNodeHash]);
 
-  const selectedHash = selectedNode?.node_hash || "";
+  const selectedHash = selectedNodeHash;
 
   const nodeDetailQuery = useQuery({
     queryKey: ["node", selectedHash],
@@ -501,7 +525,49 @@ export function NodesPage() {
   });
 
   const detailNode = nodeDetailQuery.data ?? selectedNode;
-  const drawerVisible = drawerOpen && Boolean(detailNode);
+  const drawerVisible = drawerOpen && Boolean(selectedHash);
+
+  const nodeExportQuery = useQuery({
+    queryKey: ["node-export", selectedHash],
+    queryFn: () => exportNode(selectedHash),
+    enabled: drawerVisible && Boolean(detailNode) && !detailNode?.parent_hash,
+    staleTime: 60_000,
+  });
+
+  const handleSelectExportFormat = (format: NodeExportFormat) => {
+    savePreferredExportFormat(format);
+    setPreferredExportFormat(format);
+  };
+
+  useEffect(() => {
+    if (!copyMenu) {
+      return;
+    }
+
+    const onMouseDown = (event: MouseEvent) => {
+      if (copyMenuRef.current && copyMenuRef.current.contains(event.target as Node)) {
+        return;
+      }
+      setCopyMenu(null);
+    };
+    const onKeyDown = (event: KeyboardEvent) => {
+      if (event.key === "Escape") {
+        setCopyMenu(null);
+      }
+    };
+    const closeMenu = () => setCopyMenu(null);
+
+    window.addEventListener("mousedown", onMouseDown);
+    window.addEventListener("keydown", onKeyDown);
+    window.addEventListener("resize", closeMenu);
+    window.addEventListener("scroll", closeMenu, true);
+    return () => {
+      window.removeEventListener("mousedown", onMouseDown);
+      window.removeEventListener("keydown", onKeyDown);
+      window.removeEventListener("resize", closeMenu);
+      window.removeEventListener("scroll", closeMenu, true);
+    };
+  }, [copyMenu]);
 
   useEffect(() => {
     if (!drawerVisible) {
@@ -520,8 +586,84 @@ export function NodesPage() {
   }, [drawerVisible]);
 
   const openDrawer = (hash: string) => {
+    setCopyMenu(null);
     setSelectedNodeHash(hash);
     setDrawerOpen(true);
+  };
+
+  const openCopyMenu = async (event: ReactMouseEvent<HTMLButtonElement>, node: NodeSummary) => {
+    event.stopPropagation();
+    if (copyMenu?.node.node_hash === node.node_hash) {
+      setCopyMenu(null);
+      return;
+    }
+
+    const rect = event.currentTarget.getBoundingClientRect();
+    const menuWidth = 228;
+    const estimatedHeight = node.parent_hash ? 120 : 230;
+    const viewportWidth = window.innerWidth;
+    const viewportHeight = window.innerHeight;
+    const left = Math.max(8, Math.min(rect.right - menuWidth, viewportWidth - menuWidth - 8));
+    const top =
+      rect.bottom + 6 + estimatedHeight > viewportHeight && rect.top - 6 - estimatedHeight >= 8
+        ? rect.top - estimatedHeight - 6
+        : Math.min(rect.bottom + 6, viewportHeight - estimatedHeight - 8);
+
+    if (node.parent_hash) {
+      setCopyMenu({ node, top: Math.max(8, top), left, loading: false });
+      return;
+    }
+
+    const cached = queryClient.getQueryData<NodeExport>(["node-export", node.node_hash]);
+    if (cached) {
+      setCopyMenu({ node, top: Math.max(8, top), left, data: cached, loading: false });
+      return;
+    }
+
+    const requestId = ++copyMenuRequestIdRef.current;
+    setCopyMenu({ node, top: Math.max(8, top), left, loading: true });
+
+    try {
+      const data = await queryClient.fetchQuery({
+        queryKey: ["node-export", node.node_hash],
+        queryFn: () => exportNode(node.node_hash),
+        staleTime: 60_000,
+      });
+      if (copyMenuRequestIdRef.current !== requestId) {
+        return;
+      }
+      setCopyMenu((prev) =>
+        prev && prev.node.node_hash === node.node_hash ? { ...prev, data, loading: false } : prev
+      );
+    } catch (error) {
+      if (copyMenuRequestIdRef.current !== requestId) {
+        return;
+      }
+      const message = formatApiErrorMessage(error, t);
+      setCopyMenu((prev) =>
+        prev && prev.node.node_hash === node.node_hash ? { ...prev, loading: false, error: message } : prev
+      );
+    }
+  };
+
+  const handleQuickCopyFormat = async (node: NodeSummary, data: NodeExport, format: NodeExportFormat) => {
+    const content = getExportContent(data, format);
+    if (!content) {
+      return;
+    }
+    try {
+      await copyTextToClipboard(content);
+      setCopyMenu(null);
+      showToast(
+        "success",
+        t("已复制 {{format}}：{{name}}", {
+          format: exportFormatLabel(format),
+          name: firstTag(node),
+        })
+      );
+    } catch {
+      showToast("error", t("复制失败，请手动选中内容复制"));
+    }
   };
 
   const refreshNodes = async () => {
@@ -698,6 +840,7 @@ export function NodesPage() {
   };
 
   const changePageSize = (next: number) => {
+    savePageSize("nodes", next);
     setPageSize(next);
     setPage(0);
   };
@@ -861,6 +1004,15 @@ export function NodesPage() {
         const node = info.row.original;
         return (
           <div className="subscriptions-row-actions" onClick={(event) => event.stopPropagation()}>
+            <Button
+              size="sm"
+              variant="ghost"
+              title={t("复制节点配置")}
+              aria-label={t("复制节点配置")}
+              onClick={(event) => void openCopyMenu(event, node)}
+            >
+              <Copy size={14} />
+            </Button>
             <Button
               size="sm"
               variant="ghost"
@@ -1211,15 +1363,129 @@ export function NodesPage() {
         />
       </Card>
 
-      {drawerVisible && detailNode ? (
+      {copyMenu ? (
+        <div
+          ref={copyMenuRef}
+          className="node-copy-popover"
+          role="menu"
+          style={{ top: `${copyMenu.top}px`, left: `${copyMenu.left}px` }}
+          onClick={(event) => event.stopPropagation()}
+        >
+          <div className="node-copy-popover-head">
+            <span className="node-copy-popover-title" title={firstTag(copyMenu.node)}>
+              {firstTag(copyMenu.node)}
+            </span>
+            {copyMenu.data?.protocol ? (
+              <Badge variant="neutral">{copyMenu.data.protocol.toUpperCase()}</Badge>
+            ) : copyMenu.node.warp_family ? (
+              <Badge variant="neutral">WARP</Badge>
+            ) : null}
+          </div>
+
+          {copyMenu.node.parent_hash ? (
+            <>
+              <p className="node-copy-popover-note">{t("WARP 托管出口不支持直接导出")}</p>
+              <button
+                type="button"
+                role="menuitem"
+                className="node-copy-popover-item"
+                onClick={() => openDrawer(copyMenu.node.parent_hash!)}
+              >
+                <span className="node-copy-popover-item-left">
+                  <ExternalLink size={14} />
+                  <span>{t("查看父节点")}</span>
+                </span>
+              </button>
+            </>
+          ) : copyMenu.loading ? (
+            <p className="node-copy-popover-note">{t("正在生成节点导出配置...")}</p>
+          ) : copyMenu.error ? (
+            <p className="node-copy-popover-note" style={{ color: "var(--danger)" }}>
+              {copyMenu.error}
+            </p>
+          ) : copyMenu.data && !copyMenu.data.exportable ? (
+            <p className="node-copy-popover-note">{t("当前节点不支持直接导出。")}</p>
+          ) : copyMenu.data ? (
+            <>
+              {NODE_EXPORT_FORMATS.map((item) => {
+                const available = Boolean(getExportContent(copyMenu.data, item.key));
+                return (
+                  <button
+                    key={item.key}
+                    type="button"
+                    role="menuitem"
+                    disabled={!available}
+                    className="node-copy-popover-item"
+                    onClick={() => void handleQuickCopyFormat(copyMenu.node, copyMenu.data!, item.key)}
+                  >
+                    <span className="node-copy-popover-item-left">
+                      <Copy size={13} />
+                      <span>{t("复制 {{format}}", { format: item.label })}</span>
+                    </span>
+                    {!available ? (
+                      <span className="node-copy-popover-item-hint">{t("不支持")}</span>
+                    ) : null}
+                  </button>
+                );
+              })}
+              <div className="node-copy-popover-divider" />
+              <button
+                type="button"
+                role="menuitem"
+                className="node-copy-popover-item"
+                onClick={() => openDrawer(copyMenu.node.node_hash)}
+              >
+                <span className="node-copy-popover-item-left">
+                  <ExternalLink size={13} />
+                  <span>{t("查看详情与预览")}</span>
+                </span>
+              </button>
+            </>
+          ) : null}
+        </div>
+      ) : null}
+
+      {drawerVisible ? (
         <div
           className="drawer-overlay"
           role="dialog"
           aria-modal="true"
-          aria-label={t("节点详情 {{name}}", { name: firstTag(detailNode) })}
+          aria-label={
+            detailNode
+              ? t("节点详情 {{name}}", { name: firstTag(detailNode) })
+              : t("节点详情 {{name}}", { name: selectedHash })
+          }
           onClick={() => setDrawerOpen(false)}
         >
           <Card className="drawer-panel" onClick={(event) => event.stopPropagation()}>
+            {!detailNode ? (
+              <>
+                <div className="drawer-header">
+                  <div>
+                    <h3>{selectedHash}</h3>
+                  </div>
+                  <div className="drawer-header-actions">
+                    <Button
+                      variant="ghost"
+                      size="sm"
+                      aria-label={t("关闭详情面板")}
+                      onClick={() => setDrawerOpen(false)}
+                    >
+                      <X size={16} />
+                    </Button>
+                  </div>
+                </div>
+                {nodeDetailQuery.isError ? (
+                  <div className="callout callout-error">
+                    <AlertTriangle size={14} />
+                    <span>{formatApiErrorMessage(nodeDetailQuery.error, t)}</span>
+                  </div>
+                ) : (
+                  <p className="muted">{t("正在加载节点详情...")}</p>
+                )}
+              </>
+            ) : (
+              <>
             <div className="drawer-header">
               <div>
                 <h3>{firstTag(detailNode)}</h3>
@@ -1319,6 +1585,21 @@ export function NodesPage() {
                   <div className="callout callout-error">{t("最近错误：{{message}}", { message: detailNode.last_error })}</div>
                 ) : null}
               </section>
+
+              <NodeExportPanel
+                node={detailNode}
+                exportData={nodeExportQuery.data}
+                isLoading={nodeExportQuery.isLoading}
+                isError={nodeExportQuery.isError}
+                error={nodeExportQuery.error}
+                preferredFormat={preferredExportFormat}
+                onSelectFormat={handleSelectExportFormat}
+                onCopySuccess={(format) =>
+                  showToast("success", t("已复制 {{format}}", { format: exportFormatLabel(format) }))
+                }
+                onCopyError={(message) => showToast("error", message)}
+                onInspectParent={(parentHash) => openDrawer(parentHash)}
+              />
 
               <section className="platform-drawer-section">
                 <div className="platform-drawer-section-head">
@@ -1452,6 +1733,8 @@ export function NodesPage() {
                 </div>
               </section>
             </div>
+              </>
+            )}
           </Card>
         </div>
       ) : null}

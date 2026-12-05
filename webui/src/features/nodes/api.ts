@@ -2,6 +2,7 @@ import { apiRequest } from "../../lib/api-client";
 import type {
   EgressProbeResult,
   LatencyProbeResult,
+  NodeExport,
   NodeIPInfo,
   NodeListQuery,
   NodeSummary,
@@ -149,4 +150,8 @@ export async function probeIPInfo(hash: string): Promise<NodeIPInfo> {
   return apiRequest<NodeIPInfo>(`${basePath}/${hash}/actions/probe-ipinfo`, {
     method: "POST",
   });
+}
+
+export async function exportNode(hash: string): Promise<NodeExport> {
+  return apiRequest<NodeExport>(`${basePath}/${hash}/export`);
 }

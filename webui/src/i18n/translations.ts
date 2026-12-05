@@ -606,7 +606,7 @@ Note: Once enabled, requests without authentication information are rejected ins
   "永久删除当前平台及其配置，操作不可撤销。":
     "Permanently delete this platform and its config. This action cannot be undone.",
   "正常": "Normal",
-  "未检查": "Not checked",
+  "检查中": "Checking",
   "正则": "Regex",
   "中文": "中文",
   "重新整理当前平台可用节点，不会修改配置。":
@@ -895,6 +895,26 @@ Note: Once enabled, requests without authentication information are rejected ins
   "最大参考延迟 (ms)": "Maximum reference latency (ms)",
   "延迟必须是非负整数（单位 ms）": "Latency must be a non-negative integer (ms)",
   "最小延迟不能大于最大延迟": "Minimum latency must not exceed the maximum",
+  "导出配置": "Export config",
+  "导出格式": "Export format",
+  "复制节点配置": "Copy node config",
+  "复制 {{format}}": "Copy {{format}}",
+  "已复制 {{format}}：{{name}}": "Copied {{format}}: {{name}}",
+  "已复制 {{format}}": "Copied {{format}}",
+  "复制失败，请手动选中内容复制": "Copy failed. Please select and copy manually.",
+  "复制单个节点配置到本地客户端（Clash / v2rayN / Shadowrocket / sing-box）临时使用。":
+    "Copy a single node's config for quick use in local clients (Clash / v2rayN / Shadowrocket / sing-box).",
+  "WARP 托管出口为 Resin 内部动态节点，不支持直接导出为独立代理配置，可改为查看并导出其父节点。":
+    "Managed WARP exits are Resin-internal runtime nodes and cannot be exported directly. Inspect and export the parent node instead.",
+  "WARP 托管出口不支持直接导出": "Managed WARP exits cannot be exported directly",
+  "查看父节点": "Inspect parent node",
+  "正在生成节点导出配置...": "Generating node export config...",
+  "正在加载节点详情...": "Loading node details...",
+  "当前节点不支持直接导出。": "This node cannot be exported directly.",
+  "当前协议不支持 {{format}} 导出": "Current protocol does not support {{format}} export",
+  "当前协议不支持此导出格式。": "Current protocol does not support this export format.",
+  "不支持": "N/A",
+  "查看详情与预览": "View details & preview",
 };
 
 export function translateDocumentTitle(locale: AppLocale): string {

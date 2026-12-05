@@ -250,6 +250,21 @@ func (s *ControlPlaneService) nodeSubscriptionTags(entry *node.NodeEntry, subID 
 	return sub.Name(), managed.Tags, ok && !managed.Evicted
 }
 
+// NodeExport is the API response for exporting a single node in multiple client formats.
+type NodeExport struct {
+	NodeHash           string            `json:"node_hash"`
+	ParentHash         string            `json:"parent_hash,omitempty"`
+	WarpFamily         string            `json:"warp_family,omitempty"`
+	Tag                string            `json:"tag"`
+	Protocol           string            `json:"protocol"`
+	Exportable         bool              `json:"exportable"`
+	URI                string            `json:"uri,omitempty"`
+	Base64             string            `json:"base64,omitempty"`
+	ClashYAML          string            `json:"clash_yaml,omitempty"`
+	SingboxJSON        string            `json:"singbox_json,omitempty"`
+	UnsupportedReasons map[string]string `json:"unsupported_reasons,omitempty"`
+}
+
 // GetNode returns a single node by hash.
 func (s *ControlPlaneService) GetNode(hashStr string) (*NodeSummary, error) {
 	h, err := node.ParseHex(hashStr)
@@ -262,6 +277,55 @@ func (s *ControlPlaneService) GetNode(hashStr string) (*NodeSummary, error) {
 	}
 	ns := s.nodeEntryToSummary(h, entry)
 	return &ns, nil
+}
+
+// ExportNode exports a single node's outbound configuration as URI, Base64, Clash YAML, and sing-box JSON.
+func (s *ControlPlaneService) ExportNode(hashStr string) (*NodeExport, error) {
+	h, err := node.ParseHex(hashStr)
+	if err != nil {
+		return nil, invalidArg("node_hash: invalid format")
+	}
+	entry, ok := s.Pool.GetEntry(h)
+	if !ok {
+		return nil, notFound("node not found")
+	}
+
+	displayTag := ""
+	if s != nil && s.Pool != nil {
+		displayTag = s.Pool.ResolveNodeDisplayTag(h)
+	}
+
+	exported, err := subscription.ExportNode(entry.RawOptions, displayTag)
+	if err != nil {
+		return nil, internal("export node failed", err)
+	}
+
+	resp := &NodeExport{
+		NodeHash:           h.Hex(),
+		Tag:                exported.Tag,
+		Protocol:           exported.Protocol,
+		Exportable:         exported.Exportable,
+		URI:                exported.URI,
+		Base64:             exported.Base64,
+		ClashYAML:          exported.ClashYAML,
+		SingboxJSON:        exported.SingboxJSON,
+		UnsupportedReasons: exported.UnsupportedReasons,
+	}
+	if entry.ParentHash != nil {
+		resp.ParentHash = entry.ParentHash.Hex()
+		resp.WarpFamily = entry.WarpFamily
+		resp.Exportable = false
+		resp.URI = ""
+		resp.Base64 = ""
+		resp.ClashYAML = ""
+		resp.SingboxJSON = ""
+		if resp.UnsupportedReasons == nil {
+			resp.UnsupportedReasons = map[string]string{
+				"all": "managed WARP exit is a runtime-only Resin node and cannot be exported directly",
+			}
+		}
+	}
+	return resp, nil
 }
 
 // ProbeEgress triggers a synchronous egress probe and returns results.
