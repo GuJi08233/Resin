@@ -41,6 +41,17 @@ type NodeFilters struct {
 
 // ListNodes returns nodes from the pool with optional filters.
 func (s *ControlPlaneService) ListNodes(filters NodeFilters) ([]NodeSummary, error) {
+	result := []NodeSummary{}
+	err := s.rangeMatchingNodes(filters, func(entry *node.NodeEntry) {
+		result = append(result, s.nodeEntryToSummary(entry.Hash, entry))
+	})
+	if err != nil {
+		return nil, err
+	}
+	return result, nil
+}
+
+func (s *ControlPlaneService) rangeMatchingNodes(filters NodeFilters, visit func(*node.NodeEntry)) error {
 	var subLookup node.SubLookupFunc
 	if s != nil && s.Pool != nil {
 		subLookup = s.Pool.MakeSubLookup()
@@ -51,7 +62,7 @@ func (s *ControlPlaneService) ListNodes(filters NodeFilters) ([]NodeSummary, err
 	if filters.PlatformID != nil {
 		plat, ok := s.Pool.GetPlatform(*filters.PlatformID)
 		if !ok {
-			return nil, notFound("platform not found")
+			return notFound("platform not found")
 		}
 		platformView = make(map[node.Hash]struct{}, plat.View().Size())
 		plat.View().Range(func(h node.Hash) bool {
@@ -64,7 +75,7 @@ func (s *ControlPlaneService) ListNodes(filters NodeFilters) ([]NodeSummary, err
 	if filters.SubscriptionID != nil {
 		sub := s.SubMgr.Lookup(*filters.SubscriptionID)
 		if sub == nil {
-			return nil, notFound("subscription not found")
+			return notFound("subscription not found")
 		}
 		subNodes = make(map[node.Hash]struct{})
 		sub.ManagedNodes().RangeNodes(func(h node.Hash, managed subscription.ManagedNode) bool {
@@ -76,12 +87,11 @@ func (s *ControlPlaneService) ListNodes(filters NodeFilters) ([]NodeSummary, err
 		})
 	}
 
-	var result []NodeSummary
-	appendIfMatched := func(h node.Hash, entry *node.NodeEntry) {
+	appendIfMatched := func(entry *node.NodeEntry) {
 		if !s.nodeEntryMatchesFilters(entry, filters, subLookup) {
 			return
 		}
-		result = append(result, s.nodeEntryToSummary(h, entry))
+		visit(entry)
 	}
 
 	appendIfMatchedHash := func(h node.Hash) {
@@ -89,7 +99,7 @@ func (s *ControlPlaneService) ListNodes(filters NodeFilters) ([]NodeSummary, err
 		if !ok {
 			return
 		}
-		appendIfMatched(h, entry)
+		appendIfMatched(entry)
 	}
 
 	switch {
@@ -119,16 +129,13 @@ func (s *ControlPlaneService) ListNodes(filters NodeFilters) ([]NodeSummary, err
 			appendIfMatchedHash(h)
 		}
 	default:
-		s.Pool.Range(func(h node.Hash, entry *node.NodeEntry) bool {
-			appendIfMatched(h, entry)
+		s.Pool.Range(func(_ node.Hash, entry *node.NodeEntry) bool {
+			appendIfMatched(entry)
 			return true
 		})
 	}
 
-	if result == nil {
-		result = []NodeSummary{}
-	}
-	return result, nil
+	return nil
 }
 
 func (s *ControlPlaneService) nodeEntryMatchesFilters(
@@ -213,16 +220,14 @@ func (s *ControlPlaneService) nodeEntryMatchesFilters(
 			return false
 		}
 	}
-	// IP profile presence filter.
-	ipInfo := entry.GetEgressIPInfo()
-	if filters.HasIPInfo != nil {
-		if (ipInfo != nil) != *filters.HasIPInfo {
+	if filters.HasIPInfo != nil || filters.IPInfoFilters.Active() {
+		info := entry.GetEgressIPInfo()
+		if filters.HasIPInfo != nil && (info != nil) != *filters.HasIPInfo {
 			return false
 		}
-	}
-	// IP profile filter.
-	if filters.IPInfoFilters.Active() && !filters.IPInfoFilters.Match(ipInfo) {
-		return false
+		if !filters.IPInfoFilters.Match(info) {
+			return false
+		}
 	}
 	// Reference latency presence and range filters.
 	if filters.HasLatency != nil || filters.LatencyFilters.Active() {

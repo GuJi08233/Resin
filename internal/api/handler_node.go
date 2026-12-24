@@ -1,11 +1,8 @@
 package api
 
 import (
-	"cmp"
 	"fmt"
-	"math"
 	"net/http"
-	"slices"
 	"strconv"
 	"strings"
 	"time"
@@ -14,80 +11,6 @@ import (
 	"github.com/Resinat/Resin/internal/service"
 )
 
-func nodeTagSortKey(n service.NodeSummary) string {
-	if n.DisplayTag != "" {
-		return n.DisplayTag
-	}
-	if len(n.Tags) == 0 {
-		return ""
-	}
-	bestCreated := int64(math.MaxInt64)
-	bestTag := ""
-	for _, t := range n.Tags {
-		if t.SubscriptionCreatedAtNs < bestCreated {
-			bestCreated = t.SubscriptionCreatedAtNs
-			bestTag = t.Tag
-			continue
-		}
-		if t.SubscriptionCreatedAtNs == bestCreated && (bestTag == "" || t.Tag < bestTag) {
-			bestTag = t.Tag
-		}
-	}
-	return bestTag
-}
-
-func compareNodeSummaries(sortBy string, a, b service.NodeSummary) int {
-	order := 0
-	switch sortBy {
-	case "created_at":
-		order = strings.Compare(a.CreatedAt, b.CreatedAt)
-	case "failure_count":
-		order = cmp.Compare(a.FailureCount, b.FailureCount)
-	case "region":
-		order = strings.Compare(a.Region, b.Region)
-	case "fraud_score":
-		if a.IPInfo != nil && b.IPInfo != nil {
-			order = cmp.Compare(a.IPInfo.FraudScore, b.IPInfo.FraudScore)
-		}
-	case "latency":
-		if a.ReferenceLatencyMs != nil && b.ReferenceLatencyMs != nil {
-			order = cmp.Compare(*a.ReferenceLatencyMs, *b.ReferenceLatencyMs)
-		}
-	default:
-		order = strings.Compare(nodeTagSortKey(a), nodeTagSortKey(b))
-	}
-	if order != 0 {
-		return order
-	}
-	return strings.Compare(a.NodeHash, b.NodeHash)
-}
-
-func sortNodeSummaries(nodes []service.NodeSummary, sorting Sorting) {
-	slices.SortStableFunc(nodes, func(a, b service.NodeSummary) int {
-		// Nodes without an IP profile or reference latency always sort last,
-		// in both directions, so they do not crowd out measured nodes.
-		if sorting.SortBy == "fraud_score" {
-			aHas, bHas := a.IPInfo != nil, b.IPInfo != nil
-			if aHas != bHas {
-				if aHas {
-					return -1
-				}
-				return 1
-			}
-		}
-		if sorting.SortBy == "latency" {
-			aHas, bHas := a.ReferenceLatencyMs != nil, b.ReferenceLatencyMs != nil
-			if aHas != bHas {
-				if aHas {
-					return -1
-				}
-				return 1
-			}
-		}
-		return applySortOrder(compareNodeSummaries(sorting.SortBy, a, b), sorting.SortOrder)
-	})
-}
-
 type nodeListPageResponse struct {
 	Items                  []service.NodeSummary `json:"items"`
 	Total                  int                   `json:"total"`
@@ -95,31 +18,6 @@ type nodeListPageResponse struct {
 	Offset                 int                   `json:"offset"`
 	UniqueEgressIPs        int                   `json:"unique_egress_ips"`
 	UniqueHealthyEgressIPs int                   `json:"unique_healthy_egress_ips"`
-}
-
-func countUniqueEgressIPs(nodes []service.NodeSummary) int {
-	seen := make(map[string]struct{})
-	for _, n := range nodes {
-		if n.EgressIP == "" {
-			continue
-		}
-		seen[n.EgressIP] = struct{}{}
-	}
-	return len(seen)
-}
-
-func countUniqueHealthyAndEnabledEgressIPs(nodes []service.NodeSummary) int {
-	seen := make(map[string]struct{})
-	for _, n := range nodes {
-		if n.EgressIP == "" {
-			continue
-		}
-		if !n.IsHealthyAndEnabled() {
-			continue
-		}
-		seen[n.EgressIP] = struct{}{}
-	}
-	return len(seen)
 }
 
 // parseOptionalIntQuery parses an optional integer query parameter within
@@ -371,29 +269,27 @@ func HandleListNodes(cp *service.ControlPlaneService) http.HandlerFunc {
 		}
 		filters.HasLatency = hasLatency
 
-		nodes, err := cp.ListNodes(filters)
-		if err != nil {
-			writeServiceError(w, err)
-			return
-		}
-
 		sorting, ok := parseSortingOrWriteInvalid(w, r, []string{"tag", "created_at", "failure_count", "region", "fraud_score", "latency"}, "tag", "asc")
 		if !ok {
 			return
 		}
-		sortNodeSummaries(nodes, sorting)
 
 		pg, ok := parsePaginationOrWriteInvalid(w, r)
 		if !ok {
 			return
 		}
+		page, err := cp.ListNodesPage(filters, sorting.SortBy, sorting.SortOrder == "desc", pg.Offset, pg.Limit)
+		if err != nil {
+			writeServiceError(w, err)
+			return
+		}
 		WriteJSON(w, http.StatusOK, nodeListPageResponse{
-			Items:                  PaginateSlice(nodes, pg),
-			Total:                  len(nodes),
+			Items:                  page.Items,
+			Total:                  page.Total,
 			Limit:                  pg.Limit,
 			Offset:                 pg.Offset,
-			UniqueEgressIPs:        countUniqueEgressIPs(nodes),
-			UniqueHealthyEgressIPs: countUniqueHealthyAndEnabledEgressIPs(nodes),
+			UniqueEgressIPs:        page.UniqueEgressIPs,
+			UniqueHealthyEgressIPs: page.UniqueHealthyEgressIPs,
 		})
 	}
 }

@@ -973,12 +973,6 @@ type NodeSummary struct {
 	Tags                             []NodeTag    `json:"tags"`
 }
 
-// IsHealthyAndEnabled follows the node-summary health rule used by API/UI
-// aggregates: enabled, outbound-ready, and not circuit-open.
-func (n NodeSummary) IsHealthyAndEnabled() bool {
-	return n.Enabled && n.HasOutbound && n.CircuitOpenSince == nil
-}
-
 type NodeTag struct {
 	SubscriptionID          string `json:"subscription_id"`
 	SubscriptionName        string `json:"subscription_name"`
@@ -1040,7 +1034,12 @@ func (s *ControlPlaneService) nodeEntryToSummary(h node.Hash, entry *node.NodeEn
 		ns.LastEgressUpdateAttempt = time.Unix(0, lastEgressAttempt).UTC().Format(time.RFC3339Nano)
 	}
 
-	// Build tags.
+	ns.Tags = s.nodeTags(entry)
+	return ns
+}
+
+func (s *ControlPlaneService) nodeTags(entry *node.NodeEntry) []NodeTag {
+	result := []NodeTag{}
 	subIDs := entry.SubscriptionIDs()
 	for _, subID := range subIDs {
 		sub := s.SubMgr.Lookup(subID)
@@ -1052,7 +1051,7 @@ func (s *ControlPlaneService) nodeEntryToSummary(h node.Hash, entry *node.NodeEn
 			continue
 		}
 		for _, tag := range tags {
-			ns.Tags = append(ns.Tags, NodeTag{
+			result = append(result, NodeTag{
 				SubscriptionID:          subID,
 				SubscriptionName:        sub.Name(),
 				Tag:                     name + "/" + tag,
@@ -1060,10 +1059,7 @@ func (s *ControlPlaneService) nodeEntryToSummary(h node.Hash, entry *node.NodeEn
 			})
 		}
 	}
-	if ns.Tags == nil {
-		ns.Tags = []NodeTag{}
-	}
-	return ns
+	return result
 }
 
 func (s *ControlPlaneService) referenceLatencyMs(entry *node.NodeEntry) (float64, bool) {
