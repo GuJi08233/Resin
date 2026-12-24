@@ -122,7 +122,7 @@ func extractErrnoCode(err error) string {
 }
 
 func normalizeErrno(errno syscall.Errno) string {
-	switch errno {
+	switch socketErrno(errno) {
 	case syscall.ECONNREFUSED:
 		return "ECONNREFUSED"
 	case syscall.ECONNRESET:
@@ -169,6 +169,13 @@ func isClientReadResetError(err error) bool {
 		return false
 	}
 
+	// io.Copy wraps the underlying read/write error in writeto/readfrom.
+	// An upstream write reset is still a failure after a partial response.
+	for cause := err; cause != nil; cause = errors.Unwrap(cause) {
+		if op, ok := cause.(*net.OpError); ok && op.Op == "write" {
+			return false
+		}
+	}
 	switch extractErrnoCode(err) {
 	case "ECONNRESET", "ECONNABORTED":
 		return true

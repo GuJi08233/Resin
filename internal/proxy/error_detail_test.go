@@ -74,3 +74,13 @@ func TestIsBenignTunnelCopyError(t *testing.T) {
 		})
 	}
 }
+
+func TestClientResetDistinguishesUpstreamWrite(t *testing.T) {
+	for _, op := range []string{"read", "write"} {
+		inner := &net.OpError{Op: op, Err: syscall.ECONNRESET}
+		err := &net.OpError{Op: "writeto", Err: &net.OpError{Op: "readfrom", Err: inner}}
+		if got := isClientReadResetError(err); got != (op == "read") {
+			t.Errorf("op=%s client reset=%v", op, got)
+		}
+	}
+}
