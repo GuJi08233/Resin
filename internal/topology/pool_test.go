@@ -990,22 +990,44 @@ func TestPool_UpdateNodeIPInfo_ReevaluatesPlatforms(t *testing.T) {
 		t.Fatal("node without a profile should not be routable under an active IP profile filter")
 	}
 
+	updateProfile := func(score int) {
+		t.Helper()
+		info := &ipinfo.Info{IP: entry.GetEgressIP().String(), FraudScore: score}
+		if err := pool.UpdateNodeIPInfo(entry, entry.BeginIPInfoProbe(), info); err != nil {
+			t.Fatal(err)
+		}
+	}
+
 	// A failing profile (score above the ceiling) must not change the view.
-	pool.UpdateNodeIPInfo(h, &ipinfo.Info{IP: "1.2.3.4", FraudScore: 90})
+	updateProfile(90)
 	if plat.View().Contains(h) {
 		t.Fatal("node above the fraud score ceiling should not be routable")
 	}
 
 	// A passing profile must add the node.
-	pool.UpdateNodeIPInfo(h, &ipinfo.Info{IP: "1.2.3.4", FraudScore: 10})
+	updateProfile(10)
 	if !plat.View().Contains(h) {
 		t.Fatal("node within the fraud score ceiling should become routable")
 	}
 
 	// Reprobing the same profile must keep it routable.
-	pool.UpdateNodeIPInfo(h, &ipinfo.Info{IP: "1.2.3.4", FraudScore: 10})
+	updateProfile(10)
 	if !plat.View().Contains(h) {
 		t.Fatal("node should stay routable after a repeated identical probe")
+	}
+
+	next := netip.MustParseAddr("192.0.2.9")
+	if !pool.UpdateNodeEgressIP(h, &next, nil) || plat.View().Contains(h) {
+		t.Fatal("exit change must remove the node and request a new profile")
+	}
+	if err := pool.UpdateNodeIPInfo(entry, entry.BeginIPInfoProbe(), nil); err != nil || plat.View().Contains(h) {
+		t.Fatalf("failed refresh restored old eligibility: %v", err)
+	}
+	if err := pool.UpdateNodeIPInfo(entry, entry.BeginIPInfoProbe(), &ipinfo.Info{IP: next.String(), FraudScore: 10}); err != nil || !plat.View().Contains(h) {
+		t.Fatalf("fresh profile did not restore eligibility: %v", err)
+	}
+	if pool.UpdateNodeEgressIP(h, &next, nil) || !plat.View().Contains(h) {
+		t.Fatal("unchanged IP triggered a refresh or lost its profile")
 	}
 }
 

@@ -911,9 +911,12 @@ func restoreBootstrapNodeDynamics(
 		entry.LastEgressUpdate.Store(nd.EgressUpdatedAtNs)
 		entry.LastIPInfoProbeAttempt.Store(nd.LastIPInfoProbeAttemptNs)
 		if nd.IPInfoJSON != "" {
-			var info ipinfo.Info
-			if err := json.Unmarshal([]byte(nd.IPInfoJSON), &info); err == nil {
-				entry.SetEgressIPInfo(&info)
+			// Missing and null JSON fields leave the sentinel unchanged.
+			info := ipinfo.Info{FraudScore: -1}
+			if err := json.Unmarshal([]byte(nd.IPInfoJSON), &info); err != nil ||
+				info.FraudScore < 0 || info.FraudScore > 100 || !entry.GetEgressIP().IsValid() ||
+				!entry.SetEgressIPInfo(&info) {
+				entry.LastIPInfoProbeAttempt.Store(0)
 			}
 		}
 	}

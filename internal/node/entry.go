@@ -2,6 +2,7 @@ package node
 
 import (
 	"encoding/json"
+	"errors"
 	"net/netip"
 	"regexp"
 	"strings"
@@ -46,6 +47,7 @@ type NodeEntry struct {
 	// --- Dynamic (guarded by mu) ---
 	mu              sync.RWMutex
 	subscriptionIDs []string
+	ipInfoRevision  uint64 // incremented on address changes and probe starts
 	LastError       string
 
 	// Atomic dynamic fields for concurrent hot-path reads.
@@ -269,8 +271,19 @@ func (e *NodeEntry) GetEgressIP() netip.Addr {
 	return *ptr
 }
 
-// SetEgressIP stores the node's egress IP.
+// SetEgressIP invalidates in-flight probes and clears an unrelated profile
+// before publishing a new address. Matching samples may precede the first trace.
 func (e *NodeEntry) SetEgressIP(ip netip.Addr) {
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	if e.GetEgressIP() == ip {
+		return
+	}
+	e.ipInfoRevision++
+	if info := e.egressIPInfo.Load(); info == nil || !ip.IsValid() || !info.MatchesEgress(ip) {
+		e.egressIPInfo.Store(nil)
+		e.LastIPInfoProbeAttempt.Store(0)
+	}
 	e.egressIP.Store(&ip)
 }
 
@@ -328,15 +341,55 @@ func (e *NodeEntry) GetEgressIPInfo() *ipinfo.Info {
 	return &cp
 }
 
-// SetEgressIPInfo stores the node's latest IPPure reputation sample.
-// Nil clears the stored value.
-func (e *NodeEntry) SetEgressIPInfo(info *ipinfo.Info) {
+// SetEgressIPInfo restores a cached sample only for the current exit.
+func (e *NodeEntry) SetEgressIPInfo(info *ipinfo.Info) bool {
+	e.mu.Lock()
+	defer e.mu.Unlock()
 	if info == nil {
 		e.egressIPInfo.Store(nil)
-		return
+		return true
+	}
+	if !info.MatchesEgress(e.GetEgressIP()) {
+		return false
 	}
 	cp := *info
 	e.egressIPInfo.Store(&cp)
+	return true
+}
+
+// BeginIPInfoProbe orders manual and scheduled probes, including an A→B→A
+// address change while an earlier request is still in flight.
+func (e *NodeEntry) BeginIPInfoProbe() uint64 {
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	e.ipInfoRevision++
+	return e.ipInfoRevision
+}
+
+// FinishIPInfoProbe reports whether platform filters need re-evaluation.
+// A late response must not defer the next probe of a new exit.
+func (e *NodeEntry) FinishIPInfoProbe(revision uint64, info *ipinfo.Info) (bool, error) {
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	if revision != e.ipInfoRevision {
+		return false, errors.New("ipinfo probe superseded")
+	}
+	e.LastIPInfoProbeAttempt.Store(time.Now().UnixNano())
+	if info == nil {
+		return false, nil
+	}
+	if !info.MatchesEgress(e.GetEgressIP()) {
+		return false, errors.New("ipinfo IP differs from current egress")
+	}
+	cp := *info
+	old := e.egressIPInfo.Swap(&cp)
+	if old == nil {
+		return true, nil
+	}
+	// Refreshing a timestamp alone does not affect platform membership.
+	previous := *old
+	previous.UpdatedAt = cp.UpdatedAt
+	return previous != cp, nil
 }
 
 // SetLastError sets the node's error string (thread-safe).

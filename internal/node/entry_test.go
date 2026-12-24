@@ -414,7 +414,7 @@ func TestNodeEntry_GetRegion_FallsBackToIPInfoCountry(t *testing.T) {
 		t.Fatalf("region without GeoIP or profile: got %q, want empty", got)
 	}
 
-	e.SetEgressIPInfo(&ipinfo.Info{CountryCode: "JP"})
+	e.SetEgressIPInfo(&ipinfo.Info{IP: e.GetEgressIP().String(), CountryCode: "JP"})
 	if got := e.GetRegion(unresolved); got != "jp" {
 		t.Fatalf("region from profile: got %q, want %q", got, "jp")
 	}
@@ -429,5 +429,39 @@ func TestNodeEntry_GetRegion_FallsBackToIPInfoCountry(t *testing.T) {
 	e.SetEgressRegion("")
 	if got := e.GetRegion(func(netip.Addr) string { return "hk" }); got != "hk" {
 		t.Fatalf("GeoIP should win over profile: got %q, want %q", got, "hk")
+	}
+}
+
+func TestIPInfoProbeRevisionAndAddress(t *testing.T) {
+	e := NewNodeEntry(Hash{}, nil, time.Now(), 0)
+	a := netip.MustParseAddr("192.0.2.1")
+	info := &ipinfo.Info{IP: "::ffff:192.0.2.1", CountryCode: "JP"}
+	e.SetEgressIPInfo(info)
+	e.SetEgressIP(a)
+	if e.GetRegion(nil) != "jp" {
+		t.Fatal("lost matching sample on first trace")
+	}
+	late := e.BeginIPInfoProbe()
+	e.SetEgressIP(netip.MustParseAddr("192.0.2.2"))
+	if e.GetRegion(nil) != "" || e.GetEgressIPInfo() != nil {
+		t.Fatal("old country or profile leaked to new address")
+	}
+	e.SetEgressIP(a)
+	if _, err := e.FinishIPInfoProbe(late, info); err == nil || e.LastIPInfoProbeAttempt.Load() != 0 {
+		t.Fatal("accepted stale attempt after address changed twice")
+	}
+	older := e.BeginIPInfoProbe()
+	newer := e.BeginIPInfoProbe()
+	if changed, err := e.FinishIPInfoProbe(newer, info); err != nil || !changed {
+		t.Fatalf("fresh probe: %v, %v", changed, err)
+	}
+	if _, err := e.FinishIPInfoProbe(older, &ipinfo.Info{IP: a.String(), FraudScore: 55}); err == nil {
+		t.Fatal("accepted superseded probe")
+	}
+	if _, err := e.FinishIPInfoProbe(e.BeginIPInfoProbe(), &ipinfo.Info{IP: "192.0.2.2"}); err == nil {
+		t.Fatal("accepted another exit's profile")
+	}
+	if got := e.GetEgressIPInfo(); got == nil || *got != *info {
+		t.Fatalf("valid sample replaced: %+v", got)
 	}
 }

@@ -126,3 +126,14 @@ func TestRiskLevel_Boundaries(t *testing.T) {
 		}
 	}
 }
+
+func TestParseRequiresAnExplicitScore(t *testing.T) {
+	for _, extra := range []string{"", `,"fraudScore":null`, `,"fraudScore":""`, `,"fraudScore":"NaN"`, `,"fraudScore":1e40`} {
+		if _, err := Parse([]byte(`{"ip":"192.0.2.1"` + extra + "}")); err == nil {
+			t.Errorf("accepted missing or invalid score %s", extra)
+		}
+	}
+	if info, err := Parse([]byte(`{"ip":"192.0.2.1","asn":"","fraudScore":0}`)); err != nil || info.RiskLevel != RiskLevelVeryClean {
+		t.Fatalf("valid zero: %v, %v", info, err)
+	}
+}

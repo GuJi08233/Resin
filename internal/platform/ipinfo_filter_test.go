@@ -223,7 +223,7 @@ func TestPlatform_EvaluateNode_IPInfoFilter(t *testing.T) {
 	h := makeHash(`{"type":"ss"}`)
 
 	entry := makeFullyRoutableEntry(h, "sub1")
-	entry.SetEgressIPInfo(&ipinfo.Info{FraudScore: 80})
+	entry.SetEgressIPInfo(&ipinfo.Info{IP: entry.GetEgressIP().String(), FraudScore: 80})
 
 	p := NewPlatform("p1", "Test", nil, nil)
 	p.IPInfoFilters = IPInfoFilter{MaxFraudScore: intPtr(50)}
@@ -259,7 +259,7 @@ func TestPlatform_EvaluateNode_IPInfoFilter_RequiresProfile(t *testing.T) {
 		t.Fatal("node without a profile should not match an active IP profile filter")
 	}
 
-	entry.SetEgressIPInfo(&ipinfo.Info{IsResidential: true})
+	entry.SetEgressIPInfo(&ipinfo.Info{IP: entry.GetEgressIP().String(), IsResidential: true})
 	p.FullRebuild(func(fn func(node.Hash, *node.NodeEntry) bool) {
 		fn(h, entry)
 	}, alwaysLookup, usGeoLookup)

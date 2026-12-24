@@ -1158,3 +1158,50 @@ func TestProbeIPInfoSync_NodeWithoutOutbound(t *testing.T) {
 		t.Fatal("expected error for node without outbound")
 	}
 }
+
+func TestEgressChangeQueuesEnabledIPInfoRefresh(t *testing.T) {
+	for _, enabled := range []bool{true, false} {
+		pool := topology.NewGlobalNodePool(topology.PoolConfig{MaxConsecutiveFailures: func() int { return 3 }})
+		hash := node.HashFromRawOptions([]byte("{}"))
+		pool.AddNodeFromSub(hash, []byte("{}"), "sub1")
+		entry, _ := pool.GetEntry(hash)
+		storeOutbound(entry)
+		entry.SetEgressIP(netip.MustParseAddr("192.0.2.1"))
+		mgr := NewProbeManager(ProbeConfig{
+			Pool: pool, IPInfoProbeEnabled: func() bool { return enabled },
+			Fetcher: func(node.Hash, string) ([]byte, time.Duration, error) {
+				return []byte("ip=192.0.2.2\nloc=US\n"), 0, nil
+			},
+		})
+		if _, _, err := mgr.performEgressProbe(hash); err != nil {
+			t.Fatal(err)
+		}
+		if _, queued := mgr.taskStates.Load(probeTaskKey{hash: hash, kind: probeTaskKindIPInfo}); queued != enabled {
+			t.Errorf("queued=%v, enabled=%v", queued, enabled)
+		}
+	}
+}
+
+func TestIPInfoProbeCannotUpdateReplacementNode(t *testing.T) {
+	pool := topology.NewGlobalNodePool(topology.PoolConfig{MaxConsecutiveFailures: func() int { return 3 }})
+	raw := []byte(`{"type":"ipinfo-replaced"}`)
+	hash := node.HashFromRawOptions(raw)
+	pool.AddNodeFromSub(hash, raw, "sub1")
+	entry, _ := pool.GetEntry(hash)
+	storeOutbound(entry)
+	mgr := NewProbeManager(ProbeConfig{
+		Pool: pool,
+		Fetcher: func(node.Hash, string) ([]byte, time.Duration, error) {
+			pool.RemoveNodeFromSub(hash, "sub1")
+			pool.AddNodeFromSub(hash, raw, "sub1")
+			return []byte(`{"ip":"192.0.2.1","fraudScore":10}`), 0, nil
+		},
+	})
+	if info, err := mgr.ProbeIPInfoSync(hash); err == nil || info != nil {
+		t.Fatalf("accepted probe for removed node: info=%v err=%v", info, err)
+	}
+	current, ok := pool.GetEntry(hash)
+	if !ok || current == entry || current.GetEgressIPInfo() != nil || current.LastIPInfoProbeAttempt.Load() != 0 {
+		t.Fatal("old probe changed the replacement node")
+	}
+}
