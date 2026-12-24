@@ -102,7 +102,7 @@ Resin 在现有支持 UDP 的代理节点上叠加用户态 WARP 隧道。系统
 | 运行时字段 | 默认值 | 含义 |
 |---|---|---|
 | `warp_stack` | `dual` | `ipv4`、`ipv6` 或 `dual`；双栈可同时建立 IPv4、IPv6 出口。 |
-| `warp_exits_per_family` | `1` | 每个父节点每地址族的起始出口数，范围 1–8；为达到订阅上限可自动继续扩展。 |
+| `warp_exits_per_family` | `1` | 每个父节点每地址族的起始出口数，范围 1–8。首次覆盖可用父节点后，在同一地址族内优先尝试前 N 个出口，每个出口仅首次尝试享有优先权。重试和超出 N 的扩展按最近尝试顺序轮转，直至达到订阅上限。 |
 | `warp_reconnect_attempts` | `3` | IP 去重时建立候选出口的最大尝试次数，范围 1–10。 |
 
 表中高级参数仍在「系统配置」调整，支持 `PATCH /api/v1/system/config` 热更新。旧 API 的 `warp_enabled` 和 `warp_max_nodes` 保留兼容，分别对应 WARP 订阅的 `enabled` 与 `max_nodes`，总上限默认值为 300。派生出口按实际探测的公网 IP 去重（IPv4、IPv6 分别按完整地址比较）；发现重复时重新建立 WARP，达到次数上限仍重复时，同 IP 的 WARP 线路仅保留延迟最低者。Cloudflare 可能一直分配共享出口，重连不保证得到新 IP，也不保证出口数量翻倍。IPv6 出口还受父节点的 UDP 能力及 Cloudflare 网络条件影响。

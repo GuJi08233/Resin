@@ -101,7 +101,7 @@ Subscription settings are persisted through `PATCH /api/v1/subscriptions/system-
 | Runtime field | Default | Description |
 |---|---|---|
 | `warp_stack` | `dual` | `ipv4`, `ipv6`, or `dual`; dual stack creates both IPv4 and IPv6 exits. |
-| `warp_exits_per_family` | `1` | Initial exits per parent per family, 1–8; additional tunnels can be created to reach the subscription limit. |
+| `warp_exits_per_family` | `1` | Initial exits per parent per family (1–8). After covering available parents, the first attempt at each of the first N exits takes priority within its family. Retries and expansion beyond N rotate by least recent attempt until the subscription limit is reached. |
 | `warp_reconnect_attempts` | `3` | Maximum candidate creation attempts when deduplicating IPs, 1–10. |
 
 The advanced fields in the table remain under **System Configuration** and support hot updates through `PATCH /api/v1/system/config`. The legacy API fields `warp_enabled` and `warp_max_nodes` remain compatible aliases for the WARP subscription's `enabled` and `max_nodes`, with the total limit defaulting to 300. Derived exits are deduplicated by their probed public IP, comparing full IPv4 and IPv6 addresses. Duplicate addresses trigger reconnects; after the attempt limit, only the lowest-latency WARP route for the same IP is kept. Cloudflare may keep assigning shared exits, so reconnecting does not guarantee a new IP or twice as many exits. IPv6 availability also depends on the parent proxy's UDP support and Cloudflare network conditions.

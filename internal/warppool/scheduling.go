@@ -55,9 +55,9 @@ func (m *Manager) cleanScheduling(cfg settings, now time.Time) {
 			delete(m.visited, hash)
 		}
 	}
-	for key := range m.lastTried {
+	for key := range m.progress {
 		if _, live := m.opts.Pool.GetEntry(key.parent); !live {
-			delete(m.lastTried, key)
+			delete(m.progress, key)
 			delete(m.duplicateTries, key)
 		}
 	}
@@ -68,6 +68,7 @@ type rankedSlot struct {
 	parent      *node.NodeEntry
 	visited     bool
 	familyRank  int
+	initial     bool
 	historyTier int
 	latency     time.Duration
 	lastTried   uint64
@@ -103,7 +104,7 @@ func (m *Manager) pickCandidate(cfg settings, now time.Time) (slot, *node.NodeEn
 		}
 	}
 	full := len(m.active)+len(m.inflight) >= cfg.limit
-	var candidates []rankedSlot
+	var best rankedSlot
 	m.opts.Pool.RangeNodes(func(_ node.Hash, parent *node.NodeEntry) bool {
 		if busyParents[parent.Hash] || !m.eligible(parent) {
 			return true
@@ -140,44 +141,44 @@ func (m *Manager) pickCandidate(cfg settings, now time.Time) (slot, *node.NodeEn
 				if family == preferred {
 					familyRank = 0
 				}
-				candidates = append(candidates, rankedSlot{key, parent, m.visited[parent.Hash], familyRank, tier, latency, m.lastTried[parentFamily{parent.Hash, family}]})
+				progress := m.progress[lane]
+				candidate := rankedSlot{
+					key: key, parent: parent, visited: m.visited[parent.Hash], familyRank: familyRank,
+					initial:     index < cfg.count && index >= progress.slotsTried,
+					historyTier: tier, latency: latency, lastTried: progress.lastTried,
+				}
+				if best.parent == nil || candidate.less(best) {
+					best = candidate
+				}
 				break
 			}
 		}
 		return true
 	})
-	slices.SortFunc(candidates, func(a, b rankedSlot) int {
-		if a.visited != b.visited {
-			if !a.visited {
-				return -1
-			}
-			return 1
-		}
-		if a.familyRank != b.familyRank {
-			return a.familyRank - b.familyRank
-		}
-		// After initial parent coverage, rotate whole lanes. Repeated first-slot
-		// failures and verified duplicates must yield to productive expansion.
-		// History breaks initial ties without overriding ongoing fairness.
-		if a.lastTried != b.lastTried {
-			if a.lastTried < b.lastTried {
-				return -1
-			}
-			return 1
-		}
-		if a.historyTier != b.historyTier {
-			return a.historyTier - b.historyTier
-		}
-		if a.latency != b.latency {
-			if a.latency < b.latency {
-				return -1
-			}
-			return 1
-		}
-		return slices.Compare(a.key.parent[:], b.key.parent[:])
-	})
-	if len(candidates) == 0 {
-		return slot{}, nil, false
+	return best.key, best.parent, best.parent != nil
+}
+
+// less preserves the deterministic tie-break order without sorting all candidates.
+func (a rankedSlot) less(b rankedSlot) bool {
+	if a.visited != b.visited {
+		return !a.visited
 	}
-	return candidates[0].key, candidates[0].parent, true
+	if a.familyRank != b.familyRank {
+		return a.familyRank < b.familyRank
+	}
+	// Only the first attempt at each configured initial slot takes priority.
+	// Failures and duplicates rotate alongside expansion after their cooldown.
+	if a.initial != b.initial {
+		return a.initial
+	}
+	if a.lastTried != b.lastTried {
+		return a.lastTried < b.lastTried
+	}
+	if a.historyTier != b.historyTier {
+		return a.historyTier < b.historyTier
+	}
+	if a.latency != b.latency {
+		return a.latency < b.latency
+	}
+	return slices.Compare(a.key.parent[:], b.key.parent[:]) < 0
 }
