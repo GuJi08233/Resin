@@ -1,8 +1,11 @@
 package api
 
 import (
+	"fmt"
+	"math"
 	"net/http"
 	"net/netip"
+	"slices"
 	"testing"
 	"time"
 
@@ -787,5 +790,48 @@ func TestHandleExportNode(t *testing.T) {
 	recMissing := doJSONRequest(t, srv, http.MethodGet, "/api/v1/nodes/ffffffffffffffffffffffffffffffff/export", nil, true)
 	if recMissing.Code != http.StatusNotFound {
 		t.Fatalf("missing node status = %d, want 404", recMissing.Code)
+	}
+}
+
+func TestHandleListNodes_PageOrderAndCounts(t *testing.T) {
+	srv, cp, _ := newControlPlaneTestServer(t)
+	sub := subscription.NewSubscription("11111111-1111-1111-1111-111111111111", "sample", "", true, false)
+	cp.SubMgr.Register(sub)
+	var hashes []string
+	for i := 0; i < 7; i++ {
+		raw := fmt.Sprintf(`{"type":"http","server":"n%d.example","server_port":80}`, i)
+		addNodeForNodeListTestWithTag(t, cp, sub, raw, fmt.Sprintf("192.0.2.%d", i/2+1), "same")
+		if i%2 == 0 {
+			markNodeHealthyForNodeListTest(t, cp, raw)
+		}
+		hashes = append(hashes, node.HashFromRawOptions([]byte(raw)).Hex())
+	}
+	slices.Sort(hashes)
+	for _, direction := range []string{"asc", "desc"} {
+		if direction == "desc" {
+			slices.Reverse(hashes)
+		}
+		for _, offset := range []int{0, 2, 6, 7, math.MaxInt} {
+			path := fmt.Sprintf("/api/v1/nodes?sort_by=tag&sort_order=%s&limit=2&offset=%d", direction, offset)
+			rec := doJSONRequest(t, srv, http.MethodGet, path, nil, true)
+			if rec.Code != http.StatusOK {
+				t.Fatalf("%s: %s", path, rec.Body)
+			}
+			body := decodeJSONMap(t, rec)
+			if body["total"] != float64(7) || body["unique_egress_ips"] != float64(4) || body["unique_healthy_egress_ips"] != float64(4) {
+				t.Fatalf("%s: bad global counts %+v", path, body)
+			}
+			items, ok := body["items"].([]any)
+			start := min(offset, len(hashes))
+			want := hashes[start:min(start+2, len(hashes))]
+			if !ok || len(items) != len(want) {
+				t.Fatalf("%s: items=%v want %v", path, items, want)
+			}
+			for i, item := range items {
+				if item.(map[string]any)["node_hash"] != want[i] {
+					t.Fatalf("%s: got %v want %v", path, items, want)
+				}
+			}
+		}
 	}
 }

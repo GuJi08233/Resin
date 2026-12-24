@@ -86,6 +86,13 @@ type parentFamily struct {
 	family warp.Family
 }
 
+// Slots are attempted in order. Keep the high-water mark even if an exit
+// disappears, so a retry never regains first-attempt priority.
+type laneProgress struct {
+	lastTried  uint64
+	slotsTried int
+}
+
 type settings struct {
 	enabled bool
 	stack   string
@@ -114,7 +121,7 @@ type Manager struct {
 	jobs           sync.WaitGroup
 	visited        map[node.Hash]bool
 	duplicateTries map[parentFamily]int
-	lastTried      map[parentFamily]uint64
+	progress       map[parentFamily]laneProgress
 	sequence       uint64
 	lastFamily     warp.Family
 	familyStreak   int
@@ -143,7 +150,7 @@ func NewManager(opts Options) *Manager {
 		opts: opts, active: make(map[slot]managedExit), nextTry: make(map[slot]time.Time),
 		parentFailures: make(map[parentFamily]parentFailure), history: newParentHistory(opts.HistoryPath, opts.Logf),
 		inflight: make(map[slot]*creationJob), results: make(chan creationResult, opts.Concurrency),
-		visited: make(map[node.Hash]bool), duplicateTries: make(map[parentFamily]int), lastTried: make(map[parentFamily]uint64),
+		visited: make(map[node.Hash]bool), duplicateTries: make(map[parentFamily]int), progress: make(map[parentFamily]laneProgress),
 	}
 }
 
@@ -246,7 +253,7 @@ func (m *Manager) clear() {
 	m.hasLastAttempt = false
 	clear(m.visited)
 	clear(m.duplicateTries)
-	clear(m.lastTried)
+	clear(m.progress)
 	m.lastFamily = ""
 	m.familyStreak = 0
 	m.history.Flush()

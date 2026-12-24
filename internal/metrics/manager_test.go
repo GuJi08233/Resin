@@ -193,8 +193,9 @@ func TestFlushBucket_RetainsPendingTaskUntilRepoRecovers(t *testing.T) {
 	})
 
 	// Force current bucket to be due for flush.
+	bucketStart := time.Now().Unix() - 2
 	mgr.bucket.mu.Lock()
-	mgr.bucket.currentStart = time.Now().Unix() - 2
+	mgr.bucket.currentStart = bucketStart
 	mgr.bucket.mu.Unlock()
 
 	if err := repo.Close(); err != nil {
@@ -226,7 +227,9 @@ func TestFlushBucket_RetainsPendingTaskUntilRepoRecovers(t *testing.T) {
 		t.Fatalf("pending task count after recovery: got %d, want %d", pendingAfterRecover, 0)
 	}
 
-	from, to := int64(0), time.Now().Add(time.Minute).Unix()
+	// Reopening the database can cross a second boundary. A second flush
+	// may also persist a new empty bucket, independent of the retried one.
+	from, to := bucketStart, bucketStart
 
 	requestRows, err := recoveredRepo.QueryRequests(from, to, "plat-1")
 	if err != nil {

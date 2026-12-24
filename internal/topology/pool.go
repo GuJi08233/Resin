@@ -981,15 +981,15 @@ func (p *GlobalNodePool) RecordLatency(hash node.Hash, rawTarget string, latency
 }
 
 // UpdateNodeEgressIP records an egress probe attempt and optionally updates
-// the node's egress IP and explicit region metadata.
+// the node's egress IP and region. It reports whether a fresh profile is due.
 // Region update rules:
 //   - ip=nil,  loc=nil: keep both IP and region unchanged.
 //   - ip!=nil, loc=nil: keep region if IP unchanged; clear region if IP changed.
 //   - loc!=nil: set region to loc (normalized).
-func (p *GlobalNodePool) UpdateNodeEgressIP(hash node.Hash, ip *netip.Addr, loc *string) {
+func (p *GlobalNodePool) UpdateNodeEgressIP(hash node.Hash, ip *netip.Addr, loc *string) bool {
 	entry, ok := p.nodes.Load(hash)
 	if !ok {
-		return
+		return false
 	}
 
 	nowNs := time.Now().UnixNano()
@@ -1031,45 +1031,23 @@ func (p *GlobalNodePool) UpdateNodeEgressIP(hash node.Hash, ip *netip.Addr, loc 
 	if entry.ParentHash == nil && p.onNodeDynamicChanged != nil {
 		p.onNodeDynamicChanged(hash)
 	}
+	return ipChanged && entry.LastIPInfoProbeAttempt.Load() == 0
 }
 
-// UpdateNodeIPInfo records an IPPure reputation probe attempt and, when info
-// is non-nil, stores the parsed profile. A nil info means "attempt only".
-// Fires OnNodeDynamicChanged and platform re-evaluation when stored data
-// actually changes, because platforms may filter on the profile.
-func (p *GlobalNodePool) UpdateNodeIPInfo(hash node.Hash, info *ipinfo.Info) {
-	entry, ok := p.nodes.Load(hash)
-	if !ok {
-		return
+// UpdateNodeIPInfo records only the latest probe for this node incarnation.
+// A failed or mismatched probe records an attempt but cannot replace a sample.
+func (p *GlobalNodePool) UpdateNodeIPInfo(entry *node.NodeEntry, revision uint64, info *ipinfo.Info) error {
+	if current, ok := p.nodes.Load(entry.Hash); !ok || current != entry {
+		return errors.New("ipinfo probe node removed or replaced")
 	}
-
-	entry.LastIPInfoProbeAttempt.Store(time.Now().UnixNano())
-
-	changed := false
-	if info != nil {
-		old := entry.GetEgressIPInfo()
-		entry.SetEgressIPInfo(info)
-		changed = !ipInfoEqual(old, info)
-	}
-
+	changed, err := entry.FinishIPInfoProbe(revision, info)
 	if changed {
-		p.notifyAllPlatformsDirty(hash)
+		p.notifyAllPlatformsDirty(entry.Hash)
 	}
 	if entry.ParentHash == nil && p.onNodeDynamicChanged != nil {
-		p.onNodeDynamicChanged(hash)
+		p.onNodeDynamicChanged(entry.Hash)
 	}
-}
-
-func ipInfoEqual(a, b *ipinfo.Info) bool {
-	if a == nil || b == nil {
-		return a == nil && b == nil
-	}
-	// UpdatedAt is probe metadata, not filter input; ignore it so repeated
-	// probes of an unchanged profile do not trigger platform rebuilds.
-	aCopy, bCopy := *a, *b
-	aCopy.UpdatedAt = time.Time{}
-	bCopy.UpdatedAt = time.Time{}
-	return aCopy == bCopy
+	return err
 }
 
 func (p *GlobalNodePool) isAuthorityDomain(domain string) bool {

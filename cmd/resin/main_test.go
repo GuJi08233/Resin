@@ -722,6 +722,47 @@ func TestBootstrapNodes_DynamicRecordOverridesDefaultCircuitOpen(t *testing.T) {
 	}
 }
 
+func TestRestoreBootstrapNodeDynamics_IPInfo(t *testing.T) {
+	engine, closer, err := state.PersistenceBootstrap(t.TempDir(), t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = closer.Close() })
+
+	const ip = "192.0.2.1"
+	const zero = `{"ip":"192.0.2.1","fraud_score":0}`
+	for _, tc := range []struct {
+		name, egress, profile string
+		wantProfile           bool
+		wantAttempt           int64
+	}{
+		{"zero", ip, zero, true, 123},
+		{"different exit", "192.0.2.2", zero, false, 0},
+		{"unknown exit", "", zero, false, 0},
+		{"missing score", ip, `{"ip":"192.0.2.1"}`, false, 0},
+		{"null score", ip, `{"ip":"192.0.2.1","fraud_score":null}`, false, 0},
+		{"malformed", ip, "{", false, 0},
+		{"attempt only", ip, "", false, 123},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			_, pool := newBootstrapTestRuntime(config.NewDefaultRuntimeConfig())
+			entry := node.NewNodeEntry(node.HashFromRawOptions([]byte("{}")), nil, time.Now(), 0)
+			pool.LoadNodeFromBootstrap(entry)
+			if err := engine.BulkUpsertNodesDynamic([]model.NodeDynamic{{
+				Hash: entry.Hash.Hex(), EgressIP: tc.egress, IPInfoJSON: tc.profile, LastIPInfoProbeAttemptNs: 123,
+			}}); err != nil {
+				t.Fatal(err)
+			}
+			if err := restoreBootstrapNodeDynamics(engine, pool); err != nil {
+				t.Fatal(err)
+			}
+			if got := entry.GetEgressIPInfo(); (got != nil) != tc.wantProfile || entry.LastIPInfoProbeAttempt.Load() != tc.wantAttempt {
+				t.Fatalf("restored profile=%+v attempt=%d", got, entry.LastIPInfoProbeAttempt.Load())
+			}
+		})
+	}
+}
+
 func TestBootstrapNodes_RestoreEvictedSubscriptionNodeWithoutPoolRef(t *testing.T) {
 	engine, closer, err := state.PersistenceBootstrap(t.TempDir(), t.TempDir())
 	if err != nil {

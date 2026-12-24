@@ -482,11 +482,7 @@ func (m *ProbeManager) ProbeIPInfoSync(hash node.Hash) (*ipinfo.Info, error) {
 		m.onProbeEvent("ipinfo")
 	}
 
-	info, err := m.performIPInfoProbe(hash)
-	if err != nil {
-		return nil, err
-	}
-	return info, nil
+	return m.performIPInfoProbe(entry)
 }
 
 // scanEgress iterates all pool nodes and probes those due for egress check.
@@ -894,32 +890,28 @@ func (m *ProbeManager) probeIPInfo(hash node.Hash, entry *node.NodeEntry) {
 		m.onProbeEvent("ipinfo")
 	}
 
-	if _, err := m.performIPInfoProbe(hash); err != nil {
+	if _, err := m.performIPInfoProbe(entry); err != nil {
 		log.Printf("[probe] ipinfo probe failed for %s: %v", hash.Hex(), err)
 	}
 }
 
-func (m *ProbeManager) performIPInfoProbe(hash node.Hash) (*ipinfo.Info, error) {
-	info, _, err := m.performIPInfoProbeRaw(hash)
-	return info, err
-}
-
-func (m *ProbeManager) performIPInfoProbeRaw(hash node.Hash) (*ipinfo.Info, time.Duration, error) {
-	body, latency, err := m.fetcher(hash, m.currentIPInfoProbeURL())
+func (m *ProbeManager) performIPInfoProbe(entry *node.NodeEntry) (*ipinfo.Info, error) {
+	revision := entry.BeginIPInfoProbe()
+	body, _, err := m.fetcher(entry.Hash, m.currentIPInfoProbeURL())
 	if err != nil {
-		m.pool.UpdateNodeIPInfo(hash, nil)
-		return nil, 0, fmt.Errorf("ipinfo probe failed: %w", err)
+		_ = m.pool.UpdateNodeIPInfo(entry, revision, nil)
+		return nil, fmt.Errorf("ipinfo probe failed: %w", err)
 	}
-
 	info, err := ipinfo.Parse(body)
 	if err != nil {
-		m.pool.UpdateNodeIPInfo(hash, nil)
-		return nil, latency, err
+		_ = m.pool.UpdateNodeIPInfo(entry, revision, nil)
+		return nil, err
 	}
 	info.UpdatedAt = time.Now().UTC()
-
-	m.pool.UpdateNodeIPInfo(hash, info)
-	return info, latency, nil
+	if err := m.pool.UpdateNodeIPInfo(entry, revision, info); err != nil {
+		return nil, err
+	}
+	return info, nil
 }
 
 func (m *ProbeManager) currentIPInfoProbeURL() string {
@@ -949,7 +941,9 @@ func (m *ProbeManager) performEgressProbe(hash node.Hash) (netip.Addr, egressPro
 		m.pool.UpdateNodeEgressIP(hash, nil, nil)
 		return netip.Addr{}, egressProbeParseError, err
 	}
-	m.pool.UpdateNodeEgressIP(hash, &ip, loc)
+	if refresh := m.pool.UpdateNodeEgressIP(hash, &ip, loc); refresh && m.ipInfoProbeEnabled != nil && m.ipInfoProbeEnabled() {
+		m.TriggerImmediateIPInfoProbe(hash)
+	}
 	return ip, egressProbeNoError, nil
 }
 

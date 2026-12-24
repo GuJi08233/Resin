@@ -13,14 +13,14 @@ import (
 )
 
 type creationJob struct {
-	key           slot
-	parent        *node.NodeEntry
-	via           *adapter.Outbound
-	cfg           settings
-	ctx           context.Context
-	cancel        func()
-	previousVisit bool
-	previousTry   uint64
+	key              slot
+	parent           *node.NodeEntry
+	via              *adapter.Outbound
+	cfg              settings
+	ctx              context.Context
+	cancel           func()
+	previousVisit    bool
+	previousProgress laneProgress
 }
 
 type creationResult struct {
@@ -35,7 +35,11 @@ func (m *Manager) dispatch(ctx context.Context, cfg settings, key slot, parent *
 		return
 	}
 	attemptCtx, cancel := m.attemptContext(ctx, cfg)
-	job := &creationJob{key: key, parent: parent, via: via, cfg: cfg, ctx: attemptCtx, cancel: cancel, previousVisit: m.visited[key.parent], previousTry: m.lastTried[parentFamily{key.parent, key.family}]}
+	lane := parentFamily{key.parent, key.family}
+	job := &creationJob{
+		key: key, parent: parent, via: via, cfg: cfg, ctx: attemptCtx, cancel: cancel,
+		previousVisit: m.visited[key.parent], previousProgress: m.progress[lane],
+	}
 	m.inflight[key] = job
 	m.visited[key.parent] = true
 	m.lastAttempt, m.hasLastAttempt = key, true
@@ -45,7 +49,7 @@ func (m *Manager) dispatch(ctx context.Context, cfg settings, key slot, parent *
 		m.lastFamily, m.familyStreak = key.family, 1
 	}
 	m.sequence++
-	m.lastTried[parentFamily{key.parent, key.family}] = m.sequence
+	m.progress[lane] = laneProgress{lastTried: m.sequence, slotsTried: max(job.previousProgress.slotsTried, key.index+1)}
 	m.recordProgress()
 	run := func() creationResult {
 		candidate, err := m.opts.Create(attemptCtx, *via, key.family)
@@ -132,10 +136,10 @@ func (m *Manager) completeAttempt(ctx context.Context, result creationResult) {
 			if !job.previousVisit {
 				delete(m.visited, key.parent)
 			}
-			if job.previousTry == 0 {
-				delete(m.lastTried, failureKey)
+			if job.previousProgress.lastTried == 0 {
+				delete(m.progress, failureKey)
 			} else {
-				m.lastTried[failureKey] = job.previousTry
+				m.progress[failureKey] = job.previousProgress
 			}
 			message := fmt.Sprintf("Cloudflare registration paused until %s: %v", m.rateRetryAt.Format(time.RFC3339), result.err)
 			if sub := m.managedSubscription(); sub != nil {

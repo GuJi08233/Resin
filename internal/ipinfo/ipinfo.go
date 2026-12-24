@@ -8,6 +8,8 @@ import (
 	"bytes"
 	"encoding/json"
 	"fmt"
+	"math"
+	"net/netip"
 	"strconv"
 	"strings"
 	"time"
@@ -45,6 +47,13 @@ type Info struct {
 	// IsBroadcast reports whether the IP is a broadcast (non-native) address.
 	IsBroadcast bool      `json:"is_broadcast"`
 	UpdatedAt   time.Time `json:"updated_at"`
+}
+
+// MatchesEgress allows a profile to arrive before the first egress trace.
+// Once an address is known, it must describe that exact exit.
+func (i *Info) MatchesEgress(ip netip.Addr) bool {
+	addr, err := netip.ParseAddr(i.IP)
+	return err == nil && (!ip.IsValid() || addr.Unmap() == ip.Unmap())
 }
 
 // RiskLevel maps a 0-100 fraud score to a coarse level.
@@ -101,7 +110,10 @@ func Parse(body []byte) (*Info, error) {
 		return nil, fmt.Errorf("ipinfo: response has no ip field")
 	}
 
-	score := int(raw.FraudScore)
+	if !raw.FraudScore.valid {
+		return nil, fmt.Errorf("ipinfo: response has no fraudScore field")
+	}
+	score := raw.FraudScore.value
 	if score < 0 {
 		score = 0
 	}
@@ -111,7 +123,7 @@ func Parse(body []byte) (*Info, error) {
 
 	return &Info{
 		IP:             ip,
-		ASN:            int(raw.ASN),
+		ASN:            raw.ASN.value,
 		ASOrganization: strings.TrimSpace(raw.ASOrganization),
 		Country:        strings.TrimSpace(raw.Country),
 		CountryCode:    strings.ToLower(strings.TrimSpace(raw.CountryCode)),
@@ -129,29 +141,29 @@ func Parse(body []byte) (*Info, error) {
 	}, nil
 }
 
-// flexInt accepts either a JSON number or a numeric string.
-type flexInt int
+// flexInt accepts numbers and numeric strings. An empty ASN is optional,
+// while the fraud score must be present even when its value is zero.
+type flexInt struct {
+	value int
+	valid bool
+}
 
 func (v *flexInt) UnmarshalJSON(data []byte) error {
 	s := strings.TrimSpace(string(data))
-	if s == "" || s == "null" {
-		*v = 0
+	if s == "" || s == "null" || s == `""` {
+		*v = flexInt{}
 		return nil
 	}
 	s = strings.Trim(s, `"`)
-	if s == "" {
-		*v = 0
-		return nil
-	}
 	n, err := strconv.Atoi(s)
 	if err != nil {
 		f, ferr := strconv.ParseFloat(s, 64)
-		if ferr != nil {
+		if ferr != nil || math.IsNaN(f) || f >= -float64(math.MinInt) || f < float64(math.MinInt) {
 			return fmt.Errorf("ipinfo: invalid integer %q", s)
 		}
 		n = int(f)
 	}
-	*v = flexInt(n)
+	*v = flexInt{value: n, valid: true}
 	return nil
 }
 

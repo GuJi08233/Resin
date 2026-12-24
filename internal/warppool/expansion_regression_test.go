@@ -88,3 +88,46 @@ func TestExpansionGlobalRateLimitPreservesCachedParentPriority(t *testing.T) {
 		t.Fatal("global throttling demoted a working cached parent as if its path had been attempted")
 	}
 }
+
+func TestInitialExitsPrioritizeNewSlotsOnlyOnce(t *testing.T) {
+	for _, count := range []int{1, 2} {
+		t.Run(fmt.Sprint(count), func(t *testing.T) {
+			f := newPoolFixture(t)
+			f.configure(func(cfg *config.RuntimeConfig) { cfg.WarpExitsPerFamily = count })
+			parents := schedulingParents(t, f, 2)
+			first, second := parents[0].Hash, parents[1].Hash
+			calls := 0
+			mgr := f.manager(t, func(context.Context, adapter.Outbound, warp.Family) (Candidate, error) {
+				calls++
+				if calls == 2 {
+					candidate, _ := testCandidate("198.51.100.12", time.Millisecond)
+					return candidate, nil
+				}
+				return Candidate{}, context.DeadlineExceeded
+			})
+			// Cover both parents. Only the second produces a usable exit.
+			for _, want := range []node.Hash{first, second} {
+				mgr.reconcile(context.Background())
+				if got := mgr.lastAttempt; got.parent != want || got.index != 0 {
+					t.Fatalf("expected first slot on %s, got %+v", want, got)
+				}
+			}
+			expireSchedulingSlotCooldowns(mgr)
+			mgr.reconcile(context.Background())
+			if count == 1 {
+				if got := mgr.lastAttempt; got.parent != first || got.index != 0 {
+					t.Fatalf("expected oldest retry before expansion, got %+v", got)
+				}
+				return
+			}
+			if got := mgr.lastAttempt; got.parent != second || got.index != 1 {
+				t.Fatalf("expected second initial slot before retry, got %+v", got)
+			}
+			expireSchedulingSlotCooldowns(mgr)
+			mgr.reconcile(context.Background())
+			if got := mgr.lastAttempt; got.parent != first || got.index != 0 {
+				t.Fatalf("failed second slot skipped normal rotation: %+v", got)
+			}
+		})
+	}
+}
